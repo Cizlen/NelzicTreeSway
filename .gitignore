@@ -1,0 +1,7 @@
+build/
+*.zip
+CLAUDE.md
+.claude/
+.vs/
+.vscode/
+tools/
