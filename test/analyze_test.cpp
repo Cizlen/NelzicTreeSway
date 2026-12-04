@@ -153,6 +153,7 @@ int main()
 			assert(r.Tree(m).rnd >= 0.0f && r.Tree(m).rnd < 1.0f);
 			assert(r.Tree(m).scale >= 0.5f && r.Tree(m).scale <= 1.6f);
 			assert(m.Radial() >= 0.0f && m.Radial() <= 1.0f);
+			assert(m.Billboard());  // only billboard cards here
 		}
 		// both cards of the crossed tree share one random value and anchor
 		float rnd = -1;
@@ -247,6 +248,7 @@ int main()
 		for (auto& m : r.movers[0]) {
 			assert(std::fabs(r.Tree(m).anchor[2]) < 1);  // foot at the trunk's base
 			if (static_cast<int>(m.vid) >= crownFirst) {
+				assert(!m.Billboard() && m.Radial() > 0.0f);  // 3D crown pieces: flagged as canopy, wobble by height
 				lowBend = std::min(lowBend, m.Bend());
 				highBend = std::max(highBend, m.Bend());
 			}

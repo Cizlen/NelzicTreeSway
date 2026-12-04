@@ -42,6 +42,7 @@ cbuffer LodCB : register(b0)
     float4 gWindB;  // bendExponent, treeSpread, flutter, flutterShare
     float4 gWindC;  // flutterSpeed, gustStrength, gustRarity, -
     float4 gWindD;  // minDistance, nearScale, nearRampEnd, -
+    float4 gWindE;  // billboard sway, billboard shake, 3D canopy sway, 3D canopy wobble
     uint4  gInfo;   // movers, stride, fullPrecision, colourOffset | debug << 31 (0 = no tint)
 };
 
@@ -98,13 +99,14 @@ void main(uint3 id : SV_DispatchThreadID)
 
     float  bend  = pow(saturate(d.x), max(gWindB.x, 0.05));
     float  scale = bend * d.z * nearF;
+    float2 kind  = ((m.weights >> 16) & 1) != 0 ? gWindE.xy : gWindE.zw;  // billboard card or 3D piece: sway, flutter
 
     // The whole tree samples the wind at its foot, so crossed cards lean together.
-    float2 o = BosLodWindOffset(foot.xy, phase + d.y * gWindB.y, gWindA.y, gWindA.z, gWindA.w) * scale;
+    float2 o = BosLodWindOffset(foot.xy, phase + d.y * gWindB.y, gWindA.y, gWindA.z, gWindA.w) * scale * kind.x;
     o *= BosLodWindGust(foot.xy, phase, d.y, gWindC.y, gWindC.z);
 
     float h  = frac((float)m.vid * 0.61803399) * 6.2831853;
-    float fl = (frac(d.y * 7.31) < gWindB.w) ? sin(phase * gWindC.x + h) * gWindA.w * gWindB.z * saturate(d.w) * scale : 0.0;
+    float fl = (frac(d.y * 7.31) < gWindB.w) ? sin(phase * gWindC.x + h) * gWindA.w * gWindB.z * kind.y * saturate(d.w) * scale : 0.0;
     o += float2(sin(h), cos(h)) * fl;
 
     float3 lo = float3(dot(gInv0.xyz, float3(o, 0.0)), dot(gInv1.xyz, float3(o, 0.0)), dot(gInv2.xyz, float3(o, 0.0)));

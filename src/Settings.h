@@ -25,6 +25,12 @@ namespace Settings
 		float nearRampEnd = 40000.0f;
 		float lodMaxDistance = 100000.0f;  // LOD shapes further than this stay still (sway would be sub-pixel)
 		float lodFullRateDistance = 20000.0f;  // LOD shapes further than this are refreshed every 2nd frame, twice as far every 3rd (0 = always every frame)
+		// LOD trees come in two kinds that used to share one motion: billboard cards (flat tree pictures) and the
+		// crown pieces of 3D tree LOD. Sway = the slow wind lean, shake / wobble = the fast flutter on top.
+		float billboardSway = 1.0f;
+		float billboardShake = 0.35f;      // was 1: the cards' corners jittered so much the painted trunk shook
+		float canopySway = 1.0f;
+		float canopyWobble = 0.35f;        // 3D crowns had no flutter at all, so they never matched the billboards
 
 		// [Gusts]
 		float gustStrengthCalm = 1.0f;

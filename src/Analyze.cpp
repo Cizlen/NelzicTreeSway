@@ -533,7 +533,9 @@ namespace Analyze
 			}
 		};
 		auto unorm16 = [](float v) { return static_cast<std::uint32_t>(std::lround(Sat(v) * 65535.0f)); };
-		auto emit = [&](std::uint32_t a_comp, float a_ground, float a_h, std::uint32_t a_tree, float a_ca, float a_cb, float a_halfW) {
+		// a_halfW > 0: a billboard (flutter by distance from its centre, flagged in the lowest radial bit); otherwise a 3D
+		// piece, which flutters by its height when a_canopy (crown pieces) and not at all when not (trunks)
+		auto emit = [&](std::uint32_t a_comp, float a_ground, float a_h, std::uint32_t a_tree, float a_ca, float a_cb, float a_halfW, bool a_canopy) {
 			bool any = false;
 			for (auto v : compVerts(a_comp)) {
 				const V3    p = pos[v];
@@ -546,8 +548,9 @@ namespace Analyze
 				m.pos[0] = p.x;
 				m.pos[1] = p.y;
 				m.pos[2] = p.z;
-				const float radial = a_halfW > 0.0f ? Sat(std::hypot(Dot(p, e1) - a_ca, Dot(p, e2) - a_cb) / a_halfW) : 0.0f;
-				m.weights = std::max(unorm16(bend), 1u) | (unorm16(radial) << 16);
+				const float         radial = a_halfW > 0.0f ? Sat(std::hypot(Dot(p, e1) - a_ca, Dot(p, e2) - a_cb) / a_halfW) : a_canopy ? bend : 0.0f;
+				const std::uint32_t r16 = a_halfW > 0.0f ? (unorm16(radial) | 1u) : (unorm16(radial) & ~1u);
+				m.weights = std::max(unorm16(bend), 1u) | (r16 << 16);
 				m.tree = a_tree;
 				emitted.push_back(m);
 				++movedSinceTree;
@@ -563,7 +566,7 @@ namespace Analyze
 		auto at = [&](float a, float b, float z) { return e1 * a + e2 * b + up * z; };
 		auto emitBillboard = [&](const BB& bb, float a_ground, float a_h, std::uint32_t a_tree) {
 			for (auto pi : trees[bb.tree].parts) {
-				emit(parts[pi].comp, a_ground, a_h, a_tree, bb.ca, bb.cb, bb.halfW);
+				emit(parts[pi].comp, a_ground, a_h, a_tree, bb.ca, bb.cb, bb.halfW, false);
 			}
 		};
 
@@ -946,7 +949,7 @@ namespace Analyze
 				const auto& u = units[i];
 				if (u.bb >= 0) {
 					emitBillboard(accepted[u.bb], f.ground, h, tree);
-				} else if (emit(parts[u.part].comp, f.ground, h, tree, 0.0f, 0.0f, 0.0f)) {
+				} else if (emit(parts[u.part].comp, f.ground, h, tree, 0.0f, 0.0f, 0.0f, !u.trunk)) {
 					out.fieldParts++;
 				}
 			}
@@ -1034,7 +1037,7 @@ namespace Analyze
 				const float ca = 0.5f * (b.a0 + b.a1), cb = 0.5f * (b.b0 + b.b1);
 				const auto tree = addTree(at(ca, cb, c.z0), rndAt(ca, cb), scaleFor(hl));
 				for (auto i : c.members) {
-					if (emit(parts[units[i].part].comp, c.z0, hl, tree, 0.0f, 0.0f, 0.0f)) {
+					if (emit(parts[units[i].part].comp, c.z0, hl, tree, 0.0f, 0.0f, 0.0f, true)) {
 						out.fieldParts++;
 					}
 				}

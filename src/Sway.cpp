@@ -213,10 +213,10 @@ namespace Sway
 			float         row0[4], row1[4], row2[4];
 			float         inv0[4], inv1[4], inv2[4];
 			float         cam[4];
-			float         windA[4], windB[4], windC[4], windD[4];
+			float         windA[4], windB[4], windC[4], windD[4], windE[4];
 			std::uint32_t info[4];
 		};
-		static_assert(sizeof(LodCB) == 192 && sizeof(LodCB) % 16 == 0);  // copied with memcpy; D3D only needs the size
+		static_assert(sizeof(LodCB) == 208 && sizeof(LodCB) % 16 == 0);  // copied with memcpy; D3D only needs the size
 
 		struct NearCB
 		{
@@ -793,6 +793,10 @@ namespace Sway
 			c.windD[0] = cfg.minDistance;
 			c.windD[1] = cfg.nearScale;
 			c.windD[2] = cfg.nearRampEnd;
+			c.windE[0] = cfg.billboardSway;
+			c.windE[1] = cfg.billboardShake;
+			c.windE[2] = cfg.canopySway;
+			c.windE[3] = cfg.canopyWobble;
 			c.info[0] = m.moverCount;
 			c.info[1] = m.stride;
 			c.info[2] = m.fullPrec ? 1u : 0u;

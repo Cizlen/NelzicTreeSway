@@ -64,6 +64,7 @@ namespace Analyze
 
 		float Bend() const { return static_cast<float>(weights & 0xFFFF) / 65535.0f; }
 		float Radial() const { return static_cast<float>(weights >> 16) / 65535.0f; }
+		bool  Billboard() const { return (weights >> 16) & 1; }  // lowest radial bit: a billboard card, not a 3D crown piece
 	};
 	static_assert(sizeof(Mover) == 24);
 

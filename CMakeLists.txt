@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NelzicTreeSway VERSION 1.0.1 LANGUAGES CXX)
+project(NelzicTreeSway VERSION 1.0.2 LANGUAGES CXX)
 
 # ---- CommonLibSSE-NG ---------------------------------------------------------
 # git submodule (extern/CommonLibSSE-NG), or point TS_COMMONLIB_DIR at your own checkout.

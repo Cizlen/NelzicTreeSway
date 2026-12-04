@@ -90,6 +90,11 @@ namespace Menu
 				SliderFloat("Leaf flutter", &s.flutter, 0.0f, 1.0f, "%.2f", 0);
 				SliderFloat("Share of trees that flutter", &s.flutterShare, 0.0f, 1.0f, "%.2f", 0);
 				SliderFloat("Flutter speed", &s.flutterSpeed, 0.0f, 20.0f, "%.2f", 0);
+				SliderFloat("Billboard sway", &s.billboardSway, 0.0f, 2.0f, "%.2f", 0);
+				SliderFloat("Billboard shake", &s.billboardShake, 0.0f, 2.0f, "%.2f", 0);
+				SliderFloat("3D canopy sway", &s.canopySway, 0.0f, 2.0f, "%.2f", 0);
+				SliderFloat("3D canopy wobble", &s.canopyWobble, 0.0f, 2.0f, "%.2f", 0);
+				TextWrapped("Billboards are flat tree pictures, 3D canopies the crowns of 3D tree LOD. Sway scales the slow lean in the wind, shake / wobble the fast flutter on top (Leaf flutter x this). Too much billboard shake makes the painted trunk jitter.");
 				SliderFloat("Gentle band starts at (units)", &s.minDistance, 0.0f, 60000.0f, "%.0f", 0);
 				SliderFloat("Gentle band strength", &s.nearScale, 0.0f, 1.0f, "%.2f", 0);
 				SliderFloat("Full sway from (units)", &s.nearRampEnd, 0.0f, 120000.0f, "%.0f", 0);

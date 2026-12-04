@@ -90,6 +90,10 @@ namespace Settings
 			f("Wind", "fNearRampEnd", v.nearRampEnd);
 			f("Wind", "fLodMaxDistance", v.lodMaxDistance);
 			f("Wind", "fLodFullRateDistance", v.lodFullRateDistance);
+			f("Wind", "fBillboardSway", v.billboardSway);
+			f("Wind", "fBillboardShake", v.billboardShake);
+			f("Wind", "fCanopySway", v.canopySway);
+			f("Wind", "fCanopyWobble", v.canopyWobble);
 
 			f("Gusts", "fGustStrengthCalm", v.gustStrengthCalm);
 			f("Gusts", "fGustRarityCalm", v.gustRarityCalm);
@@ -145,6 +149,9 @@ namespace Settings
 		v.crownFlexSpeed = std::clamp(v.crownFlexSpeed, 0.1f, 8.0f);
 		v.nearLeanScale = std::clamp(v.nearLeanScale, 0.0f, 1.0f);
 		v.lodFullRateDistance = std::max(v.lodFullRateDistance, 0.0f);
+		for (float* k : { &v.billboardSway, &v.billboardShake, &v.canopySway, &v.canopyWobble }) {
+			*k = std::clamp(*k, 0.0f, 4.0f);
+		}
 		// u8string, not string(): string() throws on paths outside the ANSI code page
 		spdlog::info("settings: {} enabled={} amplitude={} baseSpeed={} gain={} debugTint={}",
 			reinterpret_cast<const char*>(std::filesystem::path(path).u8string().c_str()), v.enabled, v.amplitude, v.baseSpeed, v.windSpeedGain, v.debugTint);
