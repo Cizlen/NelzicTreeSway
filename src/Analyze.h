@@ -15,6 +15,7 @@
 // its pieces in every shape. That keeps trunk, branches and leaves together while they sway.
 // In mixed shapes (rocks, buildings and billboards in one mesh) only billboard trees sway.
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -105,6 +106,29 @@ namespace Analyze
 	};
 
 	Result Run(const Input& a_in);
+
+	// Near trees: the vertices of one height slice of one shape, boxed.
+	struct ZBox
+	{
+		float z0, z1, x0, x1, y0, y1;
+	};
+
+	// A shape cut into 64 slices along its own z (xyz triples in). Each box reaches up to the next
+	// one and takes in its width: the surface runs on between them, so a low-poly trunk's sparse
+	// rings leave no gaps and a lone vertex at a tip is as wide as what it leads into.
+	std::vector<ZBox> Slices(const float* a_xyz, std::size_t a_count);
+
+	// Does it stand like a tree? Somewhere in its lowest 30% a tree is only a trunk: narrower than
+	// 55% of its full width and than half its height. Rocks, cliffs and tents are wide all the way
+	// down. Checked on 618 standing trees (all pass, oaks and gnarled Reach trees too) and 134
+	// rocks (91% fail).
+	bool StandsLikeTree(const ZBox* a_boxes, std::size_t a_count);
+
+	// The near-tree bend curve (0 below a_stiffness of the height, then rising to 1 at the top with
+	// a_exponent) as the straight line a*u + b over the height u (0 foot .. 1 top), fitted closest
+	// where the crown is. A transform can only move vertices along a line, and motion vectors come
+	// from transforms.
+	void BendLine(float a_stiffness, float a_exponent, float& a_a, float& a_b);
 
 	float HalfToFloat(std::uint16_t a_h);
 }

@@ -461,6 +461,56 @@ int main()
 			r.MoverCount(), ms);
 		assert(r.trunks == static_cast<std::uint32_t>(n) && r.looseCrowns == 0);
 	}
+	{
+		using B = Analyze::ZBox;
+		// pine: flared roots, thin trunk, crown 900 wide from a third of its height
+		const B pine[] = { { -50, 100, -60, 60, -60, 60 }, { 100, 500, -25, 25, -25, 25 }, { 500, 1500, -450, 450, -450, 450 } };
+		assert(Analyze::StandsLikeTree(pine, 3));
+		// wide oak, low branches from 15%; stocky Reach tree: trunk 40% of the crown, 35% of the height
+		const B oak[] = { { 0, 180, -80, 80, -80, 80 }, { 180, 1200, -1200, 1200, -1200, 1200 } };
+		assert(Analyze::StandsLikeTree(oak, 2));
+		const B reach[] = { { 0, 200, -130, 130, -130, 130 }, { 200, 750, -320, 320, -320, 320 } };
+		assert(Analyze::StandsLikeTree(reach, 2));
+		// mossy rock, dirt cliff with grass, tent: as wide at the bottom as anywhere
+		const B rock[] = { { 0, 60, -200, 200, -150, 150 }, { 60, 250, -180, 190, -140, 150 } };
+		assert(!Analyze::StandsLikeTree(rock, 2));
+		const B cliff[] = { { -420, 0, -700, 700, -300, 300 }, { 0, 380, -760, 760, -320, 320 } };
+		assert(!Analyze::StandsLikeTree(cliff, 2));
+		const B tent[] = { { 0, 2, -150, 150, -120, 120 }, { 2, 260, -140, 140, -110, 110 } };
+		assert(!Analyze::StandsLikeTree(tent, 2));
+		assert(Analyze::StandsLikeTree(nullptr, 0));  // unmeasured: unchanged
+
+		// Slices: a low-poly trunk (rings 400 apart) has no gaps; a lone vertex under a wide pile
+		// takes the pile's width, so it can't pass for a trunk.
+		std::vector<float> trunk;
+		for (float z : { 0.0f, 400.0f, 800.0f, 1200.0f }) {
+			for (int k = 0; k < 8; ++k) {
+				trunk.insert(trunk.end(), { 40.0f * std::cos(k * 0.785f), 40.0f * std::sin(k * 0.785f), z });
+			}
+		}
+		for (int k = 0; k < 8; ++k) {
+			trunk.insert(trunk.end(), { 500.0f * std::cos(k * 0.785f), 500.0f * std::sin(k * 0.785f), 1300.0f + 20.0f * k });
+		}
+		auto ts = Analyze::Slices(trunk.data(), trunk.size() / 3);
+		for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
+			assert(ts[i].z1 == ts[i + 1].z0);
+		}
+		assert(Analyze::StandsLikeTree(ts.data(), ts.size()));
+		std::vector<float> pile = { 0, 0, -53 };
+		for (int k = 0; k < 40; ++k) {
+			pile.insert(pile.end(), { 130.0f * std::cos(k * 0.157f), 130.0f * std::sin(k * 0.157f), -45.0f + 3.0f * (k % 30) });
+		}
+		auto ps = Analyze::Slices(pile.data(), pile.size() / 3);
+		assert(!Analyze::StandsLikeTree(ps.data(), ps.size()));
+	}
+	{  // bend line: exact for a straight lean, and close at the top for the default curve
+		float a = 0, b = 0;
+		Analyze::BendLine(0.0f, 1.0f, a, b);
+		assert(std::fabs(a - 1.0f) < 1e-4f && std::fabs(b) < 1e-4f);
+		Analyze::BendLine(0.3f, 2.0f, a, b);
+		std::printf("bend line (stiffness 0.3, exponent 2): %.3f u %+.3f, top %.3f\n", a, b, a + b);
+		assert(a > 0.9f && a + b > 0.75f && a + b < 1.1f && b < 0.0f);
+	}
 	std::puts("all ok");
 	return 0;
 }

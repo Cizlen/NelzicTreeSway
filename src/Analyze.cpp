@@ -1050,4 +1050,95 @@ namespace Analyze
 		finish();
 		return out;
 	}
+
+	std::vector<ZBox> Slices(const float* a_xyz, std::size_t a_count)
+	{
+		constexpr int kN = 64;
+		if (a_count == 0) {
+			return {};
+		}
+		float zmin = a_xyz[2], zmax = a_xyz[2];
+		for (std::size_t i = 1; i < a_count; ++i) {
+			zmin = std::min(zmin, a_xyz[i * 3 + 2]);
+			zmax = std::max(zmax, a_xyz[i * 3 + 2]);
+		}
+		std::array<ZBox, kN> bins;
+		bins.fill({ 1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f });
+		const float h = std::max((zmax - zmin) / kN, 1e-3f);
+		for (std::size_t i = 0; i < a_count; ++i) {
+			const float* v = a_xyz + i * 3;
+			auto&        b = bins[std::clamp(static_cast<int>((v[2] - zmin) / h), 0, kN - 1)];
+			b = { std::min(b.z0, v[2]), std::max(b.z1, v[2]), std::min(b.x0, v[0]), std::max(b.x1, v[0]), std::min(b.y0, v[1]), std::max(b.y1, v[1]) };
+		}
+		std::vector<ZBox> out;
+		for (const auto& b : bins) {
+			if (b.x0 <= b.x1) {
+				out.push_back(b);
+			}
+		}
+		for (std::size_t i = 0; i + 1 < out.size(); ++i) {
+			auto&       a = out[i];
+			const auto& n = out[i + 1];
+			a = { a.z0, n.z0, std::min(a.x0, n.x0), std::max(a.x1, n.x1), std::min(a.y0, n.y0), std::max(a.y1, n.y1) };
+		}
+		return out;
+	}
+
+	bool StandsLikeTree(const ZBox* a_boxes, std::size_t a_count)
+	{
+		if (a_count == 0) {
+			return true;  // nothing to judge: leave it as it was
+		}
+		const auto width = [](const float (&r)[4]) { return std::max(r[1] - r[0], r[3] - r[2]); };
+		const auto grow = [](float (&r)[4], const ZBox& b) {
+			r[0] = std::min(r[0], b.x0);
+			r[1] = std::max(r[1], b.x1);
+			r[2] = std::min(r[2], b.y0);
+			r[3] = std::max(r[3], b.y1);
+		};
+		float zmin = 1e30f, zmax = -1e30f, all[4] = { 1e30f, -1e30f, 1e30f, -1e30f };
+		for (std::size_t i = 0; i < a_count; ++i) {
+			zmin = std::min(zmin, a_boxes[i].z0);
+			zmax = std::max(zmax, a_boxes[i].z1);
+			grow(all, a_boxes[i]);
+		}
+		const float h = zmax - zmin;
+		if (!(h > 1.0f)) {
+			return true;
+		}
+		float narrowest = 1e30f;
+		for (int band = 0; band < 10; ++band) {  // 3% bands over the lowest 30%
+			const float lo = zmin + 0.03f * band * h, hi = lo + 0.03f * h;
+			float       r[4] = { 1e30f, -1e30f, 1e30f, -1e30f };
+			for (std::size_t i = 0; i < a_count; ++i) {
+				if (a_boxes[i].z0 <= hi && a_boxes[i].z1 >= lo) {
+					grow(r, a_boxes[i]);
+				}
+			}
+			if (r[0] <= r[1]) {
+				narrowest = std::min(narrowest, width(r));
+			}
+		}
+		return narrowest < 0.55f * width(all) && narrowest < 0.5f * h;
+	}
+
+	void BendLine(float a_stiffness, float a_exponent, float& a_a, float& a_b)
+	{
+		const float stiff = std::clamp(a_stiffness, 0.0f, 0.99f);
+		const float e = std::max(a_exponent, 0.05f);
+		// weighted least squares, weight u: the crown, where the leaves are, counts most
+		double sw = 0, su = 0, sg = 0, suu = 0, sug = 0;
+		for (int i = 0; i < 32; ++i) {
+			const double u = (i + 0.5) / 32.0;
+			const double g = std::pow(std::clamp((u - stiff) / (1.0 - stiff), 0.0, 1.0), e);
+			sw += u;
+			su += u * u;
+			sg += u * g;
+			suu += u * u * u;
+			sug += u * u * g;
+		}
+		const double a = (sw * sug - su * sg) / (sw * suu - su * su);
+		a_a = static_cast<float>(a);
+		a_b = static_cast<float>((sg - a * su) / sw);
+	}
 }

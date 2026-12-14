@@ -2,7 +2,7 @@
 
 An SKSE plugin that makes every tree in Skyrim sway in the wind: loaded trees of any mesh, and
 distant DynDOLOD tree LOD. It doesn't need Community Shaders and replaces no shaders, so it works
-under ENB. One DLL for Skyrim SE 1.5.97 and AE 1.6.1170.
+under ENB. One DLL for Skyrim SE 1.5.97 and AE 1.6.1170, and a separate one for Skyrim VR.
 
 ## What sways
 
@@ -25,6 +25,7 @@ clutter, architecture and furniture models are excluded (see `sExcludeWords` in 
 
 - SKSE64
 - Address Library for SKSE Plugins
+- Skyrim VR: the VR download, with SKSEVR and VR Address Library for SKSEVR instead
 - Optional: SKSE Menu Framework, for in-game settings
 - Optional: DynDOLOD tree LOD, for distant trees
 
@@ -65,7 +66,8 @@ cmake --preset release
 cmake --build build/release
 ```
 
-The DLL lands in `build/release`; the INI is in `dist/SKSE/Plugins`.
+The DLL lands in `build/release`; the INI is in `dist/SKSE/Plugins`. For Skyrim VR, build the `release`
+preset first (the VR build reuses its packages), then `cmake --preset vr` and `cmake --build build/vr`.
 
 The LOD tree detector is plain C++ and has an offline test:
 

@@ -23,6 +23,17 @@
             "inherits": ["base"],
             "displayName": "Release",
             "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+        },
+        {
+            "name": "vr",
+            "inherits": ["base"],
+            "displayName": "Release, Skyrim VR",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "TS_VR": "ON",
+                "VCPKG_INSTALLED_DIR": "${sourceDir}/build/release/vcpkg_installed",
+                "VCPKG_MANIFEST_INSTALL": "OFF"
+            }
         }
     ]
 }

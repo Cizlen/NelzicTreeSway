@@ -68,7 +68,11 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	spdlog::info("Nelzic Tree Sway {} on Skyrim {}", SKSE::PluginDeclaration::GetSingleton()->GetVersion().string(), ver.string());
 
 	Settings::Load();
-	InstallMainUpdate();
+	if (REL::Module::IsVR()) {
+		spdlog::info("Skyrim VR: the per-frame work runs from the first draw of each frame");
+	} else {
+		InstallMainUpdate();
+	}
 	Sway::Install();
 
 	if (!SKSE::GetMessagingInterface()->RegisterListener(OnMessage)) {

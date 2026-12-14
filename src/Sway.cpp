@@ -288,6 +288,8 @@ namespace Sway
 			ComPtr<ID3D11Buffer> measureStaging;
 			std::uint64_t        measureSince = 0;
 			float                lmin[3]{}, lmax[3]{};
+			// the same, per height slice (local z): is there a narrow trunk at the bottom?
+			std::vector<Analyze::ZBox> slices;
 		};
 
 		// The LOD shapes of one block analysed together: DynDOLOD puts 3D trunks (bark texture) and
@@ -350,6 +352,10 @@ namespace Sway
 			float                                 groundZ = 0.0f;      // the terrain under it, tree model space
 			float                                 fade = 0.0f;         // 0..1 after settling, so a new tree eases in
 			float                                 slotWeight = 0.0f;   // this frame's bend weight (0 = lean only)
+			std::vector<Analyze::ZBox>            boxes;               // while settling: its shapes' slices, tree space
+			bool                                  tilted = false;      // a shape isn't upright in it: can't judge its foot
+			std::uint32_t                         shapes = 0;          // lit shapes it shows (at settling)
+			bool                                  judged = false, notTree = false;  // a rock, cliff or tent: left to the game
 
 			// this frame
 			std::uint64_t frame = 0;
@@ -379,6 +385,7 @@ namespace Sway
 			Mat34 invDir;  // world direction -> shape local
 			float base[3]{};
 			float rnd = 0.0f, zmin = 0.0f, height = 1.0f, ampTop = 0.0f, rootScale = 1.0f;
+			float motion[2]{};  // world xy: how far the bend's top moved since the last frame
 		};
 
 		// A tree in the bend pool. Its weight fades from 0 to 1 when it joins and back when it leaves:
@@ -456,6 +463,7 @@ namespace Sway
 		std::vector<std::pair<float, RE::FormID>>          g_wanted;  // trees in range without a slot, this frame (reused)
 		std::unordered_map<RE::FormID, TreeState>           g_trees;         // per tree reference
 		std::unordered_set<RE::FormID>                      g_loggedBounds;  // base forms whose bounds were reported
+		std::unordered_set<RE::FormID>                      g_loggedNotTree;  // base forms left to the game: no trunk
 		std::unordered_set<RE::FormID>                      g_loggedSkinned;
 		std::vector<std::unique_ptr<Group>>                 g_groups;    // LOD blocks being read or analysed
 		std::vector<RE::BSGraphics::TriShape*>              g_lodDrawn;  // ready LOD shapes drawn this frame
@@ -469,6 +477,7 @@ namespace Sway
 		std::uint32_t     g_leaned = 0, g_lastLeaned = 0;
 		int               g_catchUps = 0, g_lastCatchUps = 0;  // copies refreshed right before their draw
 		float             g_dt = 0.0f;                          // seconds since the last frame (clamped)
+		float             g_bendA = 1.0f, g_bendB = 0.0f;       // the bend curve as a line over the height (Analyze::BendLine)
 
 		// CPU cost of the plugin on the main thread, measured only while the menu is open
 		std::atomic<std::uint64_t> g_statsAsked{ 0 };
@@ -686,6 +695,36 @@ namespace Sway
 				h = (h ^ b[i]) * 0x100000001B3ull;
 			}
 			return h;
+		}
+
+		const void* ReadVtable(const void* a_obj)
+		{
+			__try {
+				return *static_cast<const void* const*>(a_obj);
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return nullptr;
+			}
+		}
+
+		// A D3D object's vtable lives in a loaded module (d3d11.dll, or a wrapper's dll). Freed memory that was
+		// reused holds heap data there instead: calling AddRef on it executes the heap (the 1.0.5 crash).
+		bool LooksAlive(const void* a_obj)
+		{
+			static std::array<const void*, 8> good{};
+			static std::size_t                next = 0;
+			const void*                       vtbl = a_obj ? ReadVtable(a_obj) : nullptr;
+			if (!vtbl) {
+				return false;
+			}
+			if (std::ranges::find(good, vtbl) != good.end()) {
+				return true;
+			}
+			MEMORY_BASIC_INFORMATION mbi{};
+			if (!VirtualQuery(vtbl, &mbi, sizeof(mbi)) || mbi.Type != MEM_IMAGE) {
+				return false;
+			}
+			good[next++ % good.size()] = vtbl;
+			return true;
 		}
 
 		// True once nobody but us holds the object: the engine let the mesh go (it unloaded).
@@ -971,6 +1010,10 @@ namespace Sway
 					return false;
 				}
 			}
+			// meshes\plants\ holds harvestable flora (deathbell, lavender...), which the game makes TREE forms
+			if (norm.starts_with("plants\\") || norm.starts_with("meshes\\plants\\")) {
+				return false;
+			}
 			if (file.starts_with("ivy") || file.find("hangingmoss") != std::string_view::npos) {
 				return false;
 			}
@@ -1059,6 +1102,9 @@ namespace Sway
 			}
 			const auto desc = RawDesc(rd->vertexDesc);
 			if (DescFlags(desc) & (kVF_LANDDATA | kVF_EYEDATA | kVF_INSTANCEDATA | kVF_SKINNED)) {
+				return false;
+			}
+			if (!LooksAlive(Native(rd->vertexBuffer)) || !LooksAlive(Native(rd->indexBuffer))) {
 				return false;
 			}
 			D3D11_BUFFER_DESC vbd{}, ibd{};
@@ -1524,6 +1570,25 @@ namespace Sway
 			io.translate = a_pivot + R * (io.translate - a_pivot);
 		}
 
+		// Motion vectors come from the world vs the previous world transform, so they can't see a bend
+		// written into the vertices: TAA and upscalers (DLSS, FSR) then smear the moving crown. Shear the
+		// previous transform by how far the bend moved since the last frame, growing with the height
+		// along the best line through the bend curve, so the game computes roughly the right motion.
+		void BendPrevious(RE::NiTransform& io, const Instance& a_inst)
+		{
+			const float  k = g_bendA / std::max(a_inst.height, 1.0f);  // per tree-space unit of height
+			const float  s = io.scale > 1e-6f ? io.scale : 1.0f;
+			const auto&  z = a_inst.tree.m[2];                         // shape local -> tree-space height
+			const float  c = k * (z[3] - a_inst.zmin) + g_bendB;
+			for (int i = 0; i < 2; ++i) {
+				for (int j = 0; j < 3; ++j) {
+					io.rotate.entry[i][j] -= a_inst.motion[i] * k * z[j] / s;
+				}
+			}
+			io.translate.x -= a_inst.motion[0] * c;
+			io.translate.y -= a_inst.motion[1] * c;
+		}
+
 		bool EnsureRest(Mesh& m)
 		{
 			if (m.restSRV) {
@@ -1563,23 +1628,30 @@ namespace Sway
 		}
 
 		// ---- real tree size, from the mesh itself ------------------------------------------------
+		void ReadPosition(const Mesh& m, const std::uint8_t* p, float (&v)[3])
+		{
+			if (m.fullPrec) {
+				std::memcpy(v, p, sizeof(v));
+			} else {
+				std::uint16_t h[3];
+				std::memcpy(h, p, sizeof(h));
+				for (int k = 0; k < 3; ++k) {
+					v[k] = Analyze::HalfToFloat(h[k]);
+				}
+			}
+		}
+
 		void MeasureFrom(Mesh& m, const std::uint8_t* a_vb, std::size_t a_bytes)
 		{
 			const std::size_t n = m.stride ? std::min<std::size_t>(m.vertexCount, a_bytes / m.stride) : 0;
 			float             mn[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, mx[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX };
 			std::size_t       used = 0;
+			std::vector<float> pts;
+			pts.reserve(n * 3);
 			for (std::size_t i = 0; i < n; ++i) {
 				const auto* p = a_vb + i * m.stride;
 				float       v[3];
-				if (m.fullPrec) {
-					std::memcpy(v, p, sizeof(v));
-				} else {
-					std::uint16_t h[3];
-					std::memcpy(h, p, sizeof(h));
-					for (int k = 0; k < 3; ++k) {
-						v[k] = Analyze::HalfToFloat(h[k]);
-					}
-				}
+				ReadPosition(m, p, v);
 				if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) {
 					continue;
 				}
@@ -1587,6 +1659,7 @@ namespace Sway
 					mn[k] = std::min(mn[k], v[k]);
 					mx[k] = std::max(mx[k], v[k]);
 				}
+				pts.insert(pts.end(), v, v + 3);
 				++used;
 			}
 			if (used < 3) {
@@ -1595,6 +1668,7 @@ namespace Sway
 			}
 			std::copy(std::begin(mn), std::end(mn), m.lmin);
 			std::copy(std::begin(mx), std::end(mx), m.lmax);
+			m.slices = Analyze::Slices(pts.data(), used);
 			m.measure = Mesh::Measure::kDone;
 		}
 
@@ -1642,7 +1716,7 @@ namespace Sway
 
 		// Fold a shape's measured box into its tree's extent (tree model space), once per shape. The
 		// extent is used from the next frame on, so all shapes of a tree agree within a frame.
-		void FoldExtent(TreeState& ts, const Mesh& m, const RE::BSGeometry* a_geom, const RE::NiTransform& a_shapeToWorld, RE::NiAVObject* a_owner)
+		void FoldExtent(TreeState& ts, const Mesh& m, const RE::BSGeometry* a_geom, const RE::NiTransform& a_shapeToWorld, RE::NiAVObject* a_owner, bool a_extent = true)
 		{
 			if (m.measure != Mesh::Measure::kDone) {
 				return;
@@ -1651,10 +1725,31 @@ namespace Sway
 			if (std::find(ts.folded.begin(), end, a_geom) != end) {
 				return;
 			}
-			if (ts.foldedCount < ts.folded.size()) {
+			const bool  first = ts.foldedCount < ts.folded.size();
+			if (first) {
 				ts.folded[ts.foldedCount++] = a_geom;
 			}
 			const Mat34 toTree = Mat34::InverseOf(a_owner->world) * Mat34::From(a_shapeToWorld);
+			const auto  corner = [&](int r, float x, float y, float z) { return toTree.m[r][0] * x + toTree.m[r][1] * y + toTree.m[r][2] * z + toTree.m[r][3]; };
+			if (first) {
+				const float upLen = std::sqrt(toTree.m[0][2] * toTree.m[0][2] + toTree.m[1][2] * toTree.m[1][2] + toTree.m[2][2] * toTree.m[2][2]);
+				ts.tilted |= !(toTree.m[2][2] > 0.9f * upLen);  // its slices wouldn't be level in the tree
+				for (const auto& b : m.slices) {
+					if (ts.boxes.size() >= 1024) {
+						break;
+					}
+					Analyze::ZBox tb{ FLT_MAX, -FLT_MAX, FLT_MAX, -FLT_MAX, FLT_MAX, -FLT_MAX };
+					for (int c = 0; c < 8; ++c) {
+						const float x = (c & 1) ? b.x1 : b.x0, y = (c & 2) ? b.y1 : b.y0, z = (c & 4) ? b.z1 : b.z0;
+						const float tx = corner(0, x, y, z), ty = corner(1, x, y, z), tz = corner(2, x, y, z);
+						tb = { std::min(tb.z0, tz), std::max(tb.z1, tz), std::min(tb.x0, tx), std::max(tb.x1, tx), std::min(tb.y0, ty), std::max(tb.y1, ty) };
+					}
+					ts.boxes.push_back(tb);
+				}
+			}
+			if (!a_extent) {
+				return;
+			}
 			for (int c = 0; c < 8; ++c) {
 				const float x = (c & 1) ? m.lmax[0] : m.lmin[0];
 				const float y = (c & 2) ? m.lmax[1] : m.lmin[1];
@@ -1677,6 +1772,10 @@ namespace Sway
 		void FoldDrawn(TreeState& ts, Mesh& m, const RE::BSGeometry* a_geom, const RE::NiTransform& a_shapeToWorld, RE::NiAVObject* a_owner)
 		{
 			if (ts.settled) {
+				if (!ts.judged) {  // still waiting to see all its shapes: their slices only, the extent stays
+					PollMeasure(m);
+					FoldExtent(ts, m, a_geom, a_shapeToWorld, a_owner, false);
+				}
 				return;
 			}
 			if (ts.settleSince == 0) {
@@ -1690,6 +1789,25 @@ namespace Sway
 			}
 		}
 
+		// Lit shapes it shows. Its foot is judged only once all of them were seen: a trunk that wasn't
+		// drawn yet (off screen while the cell loaded) leaves a crown that looks like a bush.
+		std::uint32_t CountShapes(RE::NiAVObject* a_owner)
+		{
+			std::uint32_t n = 0;
+			const bool    skinnedOk = Settings::Get().skinnedTrees;
+			RE::BSVisit::TraverseScenegraphGeometries(a_owner, [&](RE::BSGeometry* a_g) {
+				auto& grd = a_g->GetGeometryRuntimeData();
+				auto* prop = grd.shaderProperty.get();
+				bool  shown = grd.rendererData && netimmerse_cast<RE::BSLightingShaderProperty*>(prop) && (skinnedOk || !(prop->flags.underlying() & kFlagSkinned));
+				for (RE::NiAVObject* o = a_g; shown && o && o != a_owner; o = o->parent) {
+					shown = !o->GetAppCulled();
+				}
+				n += shown ? 1 : 0;
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+			return n;
+		}
+
 		// Settled once it has been drawn for two frames with every drawn shape measured (or after half a
 		// second): from then on its foot and height never change, so it never jumps while swaying.
 		void Settle(TreeState& ts, RE::NiAVObject* a_owner)
@@ -1699,6 +1817,7 @@ namespace Sway
 			if (!ts.settled) {
 				return;
 			}
+			ts.shapes = CountShapes(a_owner);
 			// The terrain under it: roots and sunk parts below the ground mustn't be the pivot, or the
 			// visible base slides over the ground as the tree leans.
 			if (auto* tes = RE::TES::GetSingleton()) {
@@ -1834,6 +1953,23 @@ namespace Sway
 					foot = ts.groundZ;
 				}
 				FinishTreeFrame(t, foot, ts.zmax - foot);
+				// Judged once every shape was seen; never all of them in 10 s: it stays a tree.
+				const bool complete = ts.shapes > 0 && ts.foldedCount >= ts.shapes;
+				if (ts.settled && !ts.judged && (complete || g_frame - ts.settleSince > 600)) {
+					ts.judged = true;
+					ts.notTree = complete && !ts.tilted && !Analyze::StandsLikeTree(ts.boxes.data(), ts.boxes.size());
+					auto* base = t.ref->GetBaseObject();
+					if (ts.notTree && base && g_loggedNotTree.size() < 64 && g_loggedNotTree.insert(base->GetFormID()).second) {
+						auto* model = base->As<RE::TESModel>();
+						spdlog::info("not a tree: {:08X} '{}' has no trunk (wide all the way down: rock, cliff, tent...) - left to the game",
+							base->GetFormID(), model && model->GetModel() ? model->GetModel() : "?");
+					}
+					std::vector<Analyze::ZBox>().swap(ts.boxes);
+				}
+			}
+			if (ts.notTree) {
+				ts.ok = false;  // no bend, no lean; the game's own Tree_Anim flutter stays
+				return;
 			}
 			if (Slot* s = FindSlot(t)) {
 				ts.slot = true;
@@ -1967,6 +2103,15 @@ namespace Sway
 						inst->height = t.height;
 						inst->ampTop = t.ampTop * ts.slotWeight * ts.fade;  // fades with the pool weight
 						inst->rootScale = t.rootScale;
+						// The bend's top, this frame and last (the CPU copy of the near shader's wind).
+						const auto& cur = Wind::Get();
+						const auto& prev = Wind::GetPrevious();
+						float       cx, cy, px, py;
+						Wind::Offset(t.base[0], t.base[1], cur.phase + t.rnd * cfg.treeSpread, cur, inst->ampTop, cx, cy);
+						Wind::Offset(t.base[0], t.base[1], prev.phase + t.rnd * cfg.treeSpread, prev, inst->ampTop, px, py);
+						const float gc = Wind::Gust(t.base[0], t.base[1], cur, t.rnd), gp = Wind::Gust(t.base[0], t.base[1], prev, t.rnd);
+						inst->motion[0] = cx * gc - px * gp;
+						inst->motion[1] = cy * gc - py * gp;
 						inst->lastSeen = g_frame;
 					}
 				}
@@ -1981,19 +2126,25 @@ namespace Sway
 			if (!ts.ok) {
 				return;
 			}
+			bool bent = false;
 			if (a_inst) {
 				// Refreshed by last frame's pass, or (just came into view, or brand new) right now.
 				const bool current = a_inst->dispatchedFrame && g_frame - a_inst->dispatchedFrame <= 2;
 				if (current || CatchUpNear(*a_inst)) {
 					Swap(a_rd, a_inst->origVB.Get(), a_inst->swayVB.Get());
+					bent = true;
 				}
 			}
 
 			// The lean is weighted by what the bend doesn't cover, so it applies on top of a bent copy too.
-			if (!m.skinned && !ts.hasSkinned && (ts.leanCur || ts.leanPrev)) {
+			const bool lean = !m.skinned && !ts.hasSkinned && (ts.leanCur || ts.leanPrev);
+			const bool motion = bent && !m.skinned && (a_inst->motion[0] != 0.0f || a_inst->motion[1] != 0.0f);
+			if (lean || motion) {
 				a_lean.geom = a_geom;
 				a_lean.world = a_geom->world;
 				a_lean.prev = a_geom->previousWorld;
+			}
+			if (lean) {
 				if (ts.leanCur) {
 					RotateAbout(a_geom->world, ts.rCur, ts.pivot);
 				}
@@ -2002,13 +2153,21 @@ namespace Sway
 				}
 				++g_leaned;
 			}
+			if (motion) {
+				BendPrevious(a_geom->previousWorld, *a_inst);
+			}
 		}
 
 		// ---- the hook body ----------------------------------------------------------------------
 		void BeforeDraw(RE::BSRenderPass* a_pass, Lean& a_lean)
 		{
+			// Other threads (the loading screen's) draw too: they must never touch the swap, or a swap the main
+			// thread is making can be forgotten and leave a mesh pointing at a copy we later free.
+			if (GetCurrentThreadId() != g_mainThread) {
+				return;
+			}
 			UndoSwap();  // in case a RestoreGeometry was ever skipped
-			if (!g_active.load(std::memory_order_relaxed) || GetCurrentThreadId() != g_mainThread || !a_pass) {
+			if (!g_active.load(std::memory_order_relaxed) || !a_pass) {
 				return;
 			}
 			auto* geom = a_pass->geometry;
@@ -2051,8 +2210,25 @@ namespace Sway
 					return;
 				}
 				// Only LOD shapes cost anything to pick up (a readback); everything else is classified at once.
-				auto* owner = FindOwner(geom);
-				if (!owner && g_newThisFrame >= Settings::Get().maxNewShapesPerFrame) {
+				auto*      owner = FindOwner(geom);
+				const bool skinned = (DescFlags(desc) & kVF_SKINNED) || (pflags & kFlagSkinned);
+				std::string why;
+				if (owner) {
+					// Loaded objects that aren't trees (flora, rocks, clutter, actors) are skipped before their
+					// vertex buffer is touched or held: a mesh the engine is tearing down crashes on the first touch.
+					if (!IsTreeRef(owner->GetUserData(), &why) || (skinned && !Settings::Get().skinnedTrees)) {
+						MarkSkip(rd, curVB);
+						return;
+					}
+				} else if (g_newThisFrame >= Settings::Get().maxNewShapesPerFrame) {
+					return;
+				}
+				if (!LooksAlive(curVB)) {
+					static int logged = 0;
+					if (logged++ < 8) {
+						spdlog::warn("shape '{}' has a freed vertex buffer; left alone", Chain(geom));
+					}
+					MarkSkip(rd, curVB);
 					return;
 				}
 				it = g_meshes.try_emplace(rd).first;
@@ -2061,7 +2237,7 @@ namespace Sway
 				m.lastSeen = g_frame;
 				m.stride = DescStride(desc);
 				m.fullPrec = FullPrecision(desc);
-				m.skinned = (DescFlags(desc) & kVF_SKINNED) || (pflags & kFlagSkinned);
+				m.skinned = skinned;
 				m.colorOffset = (DescFlags(desc) & kVF_COLORS) ? DescOffset(desc, RE::BSGraphics::Vertex::VA_COLOR) : 0;
 				D3D11_BUFFER_DESC vbd{};
 				curVB->GetDesc(&vbd);
@@ -2071,15 +2247,12 @@ namespace Sway
 				if (!netimmerse_cast<RE::BSLightingShaderProperty*>(prop) || m.stride < 12 || (m.vbBytes & 3)) {
 					return;  // effects and oddities: never touched
 				}
-				if (owner) {
-					std::string why;
-					if (IsTreeRef(owner->GetUserData(), &why) && (!m.skinned || Settings::Get().skinnedTrees)) {
-						m.kind = Kind::kTree;
-						BeginMeasure(m, rd);
-						if (g_loggedTree < Settings::Get().logCandidates) {
-							++g_loggedTree;
-							spdlog::info("tree mesh: {} shape '{}' verts={} stride={} skinned={}", why, Chain(geom), m.vertexCount, m.stride, m.skinned);
-						}
+				if (owner) {  // a tree: filtered above
+					m.kind = Kind::kTree;
+					BeginMeasure(m, rd);
+					if (g_loggedTree < Settings::Get().logCandidates) {
+						++g_loggedTree;
+						spdlog::info("tree mesh: {} shape '{}' verts={} stride={} skinned={}", why, Chain(geom), m.vertexCount, m.stride, m.skinned);
 					}
 				} else if (!m.skinned && !(pflags & kFlagTreeAnim)) {
 					g_newThisFrame += StartLod(geom, prop);  // only read-backs count against the budget
@@ -2108,7 +2281,7 @@ namespace Sway
 
 		void AfterDraw(RE::BSRenderPass* a_pass)
 		{
-			if (g_swap.rd && a_pass && a_pass->geometry && a_pass->geometry->GetGeometryRuntimeData().rendererData == g_swap.rd) {
+			if (GetCurrentThreadId() == g_mainThread && g_swap.rd && a_pass && a_pass->geometry && a_pass->geometry->GetGeometryRuntimeData().rendererData == g_swap.rd) {
 				UndoSwap();
 			}
 		}
@@ -2406,11 +2579,38 @@ namespace Sway
 		}
 
 		// ---- vtable hooks -----------------------------------------------------------------------
+		// Skyrim VR: no verified address for the per-frame update call, so the first draw of each frame
+		// runs the frame's work. The renderer stamps each shader property with the frame it was gathered in.
+		void TickFromDraw(RE::BSRenderPass* a_pass)
+		{
+			if (GetCurrentThreadId() != g_mainThread) {
+				return;  // the loading screen draws on its own thread
+			}
+			static std::uint32_t last = 0;
+			auto*                prop = a_pass ? a_pass->shaderProperty : nullptr;
+			if (!prop) {
+				return;
+			}
+			const auto n = prop->lastAccumulatedFrameCount;
+			if (n == last || (n < last && last - n < 600)) {  // this frame, or a property gathered a frame ago
+				return;
+			}
+			last = n;
+			using clock = std::chrono::steady_clock;
+			static auto prev = clock::now();
+			const auto  now = clock::now();
+			OnFrame(std::chrono::duration<float>(now - prev).count());
+			prev = now;
+		}
+
 		template <int N>
 		struct SetupGeometry
 		{
 			static void thunk(RE::BSShader* a_this, RE::BSRenderPass* a_pass, std::uint32_t a_flags)
 			{
+				if (REL::Module::IsVR()) {
+					TickFromDraw(a_pass);
+				}
 				Lean lean;
 				if (g_timing) {
 					const auto t0 = __rdtsc();
@@ -2540,6 +2740,7 @@ namespace Sway
 
 	void Install()
 	{
+		g_mainThread = GetCurrentThreadId();  // SKSE loads plugins on the game's main thread
 		HookShader<0>(RE::VTABLE_BSLightingShader[0], "BSLightingShader");
 		HookShader<1>(RE::VTABLE_BSUtilityShader[0], "BSUtilityShader");
 	}
@@ -2571,6 +2772,7 @@ namespace Sway
 		g_dt = std::clamp(a_dt, 0.0f, 0.1f);
 
 		const auto& cfg = Settings::Get();
+		Analyze::BendLine(cfg.trunkStiffness, cfg.nearBendExponent, g_bendA, g_bendB);
 		auto*       ui = RE::UI::GetSingleton();
 		const bool  paused = ui && ui->GameIsPaused();
 		Wind::Update(a_dt, paused);

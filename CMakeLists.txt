@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NelzicTreeSway VERSION 1.0.2 LANGUAGES CXX)
+project(NelzicTreeSway VERSION 1.0.6 LANGUAGES CXX)
 
 # ---- CommonLibSSE-NG ---------------------------------------------------------
 # git submodule (extern/CommonLibSSE-NG), or point TS_COMMONLIB_DIR at your own checkout.
@@ -10,7 +10,14 @@ if(NOT EXISTS "${TS_COMMONLIB_DIR}/CMakeLists.txt")
         "CommonLibSSE-NG not found. Run: git submodule update --init --recursive")
 endif()
 
-set(ENABLE_SKYRIM_VR OFF CACHE BOOL "SE and AE only" FORCE)
+option(TS_VR "Build the Skyrim VR DLL instead of the SE/AE one" OFF)
+if(TS_VR)
+    set(ENABLE_SKYRIM_SE OFF CACHE BOOL "VR only" FORCE)
+    set(ENABLE_SKYRIM_AE OFF CACHE BOOL "VR only" FORCE)
+    set(ENABLE_SKYRIM_VR ON CACHE BOOL "VR only" FORCE)
+else()
+    set(ENABLE_SKYRIM_VR OFF CACHE BOOL "SE and AE only" FORCE)
+endif()
 set(BUILD_TESTS OFF CACHE BOOL "Do not build CommonLibSSE-NG tests" FORCE)
 add_subdirectory("${TS_COMMONLIB_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/CommonLibSSE-NG" EXCLUDE_FROM_ALL)
 include("${TS_COMMONLIB_DIR}/cmake/CommonLibSSE.cmake")
