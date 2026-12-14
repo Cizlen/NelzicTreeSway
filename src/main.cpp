@@ -38,7 +38,11 @@ namespace
 			const auto  now = clock::now();
 			const float dt = std::chrono::duration<float>(now - last).count();
 			last = now;
-			Sway::OnFrame(dt);
+			try {
+				Sway::OnFrame(dt);
+			} catch (...) {
+				spdlog::error("an error in the frame update was caught; sway skips this frame");  // never unwind into the game
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

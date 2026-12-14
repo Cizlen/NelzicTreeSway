@@ -23,7 +23,9 @@ namespace Settings
 			GetPrivateProfileStringW(W(a_sec).c_str(), W(a_key).c_str(), L"", buf, 64, a_path.c_str());
 			if (buf[0]) {
 				try {
-					a_v = std::stof(buf);
+					if (const float v = std::stof(buf); std::isfinite(v)) {  // "nan" or "inf" would poison every sway
+						a_v = v;
+					}
 				} catch (...) {
 				}
 			}

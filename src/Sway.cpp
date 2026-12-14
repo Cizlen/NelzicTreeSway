@@ -1673,13 +1673,14 @@ namespace Sway
 		}
 
 		// Start measuring a tree mesh: at once from the engine's CPU copy, or with one GPU readback.
-		void BeginMeasure(Mesh& m, RE::BSGraphics::TriShape* a_rd)
+		void BeginMeasure(Mesh& m, RE::BSGraphics::TriShape* a_rd, std::uint32_t a_cpuVertices)
 		{
 			if (m.measure != Mesh::Measure::kNone) {
 				return;
 			}
 			if (a_rd->rawVertexData) {
-				MeasureFrom(m, a_rd->rawVertexData, static_cast<std::size_t>(m.vertexCount) * m.stride);
+				// The CPU copy holds the shape's declared vertices, which can be fewer than its GPU buffer has room for.
+				MeasureFrom(m, a_rd->rawVertexData, static_cast<std::size_t>(std::min(m.vertexCount, a_cpuVertices)) * m.stride);
 				return;
 			}
 			D3D11_BUFFER_DESC sd{};
@@ -2249,7 +2250,7 @@ namespace Sway
 				}
 				if (owner) {  // a tree: filtered above
 					m.kind = Kind::kTree;
-					BeginMeasure(m, rd);
+					BeginMeasure(m, rd, static_cast<RE::BSTriShape*>(geom)->GetTrishapeRuntimeData().vertexCount);
 					if (g_loggedTree < Settings::Get().logCandidates) {
 						++g_loggedTree;
 						spdlog::info("tree mesh: {} shape '{}' verts={} stride={} skinned={}", why, Chain(geom), m.vertexCount, m.stride, m.skinned);
@@ -2469,7 +2470,7 @@ namespace Sway
 		// detail levels this is an upper bound.
 		std::uint32_t Triangles(RE::BSGraphics::TriShape* a_rd)
 		{
-			if (!a_rd || !a_rd->indexBuffer) {
+			if (!a_rd || !a_rd->indexBuffer || !LooksAlive(Native(a_rd->indexBuffer))) {
 				return 0;
 			}
 			auto [it, fresh] = g_triCache.try_emplace(a_rd, 0u);
@@ -2579,6 +2580,15 @@ namespace Sway
 		}
 
 		// ---- vtable hooks -----------------------------------------------------------------------
+		// An exception (out of memory, mostly) must never unwind into the game: that ends it.
+		void Contained(const char* a_where) noexcept
+		{
+			static int logged = 0;
+			if (logged++ < 8) {
+				spdlog::error("an error in {} was caught; that draw or frame is left as the game made it", a_where);
+			}
+		}
+
 		// Skyrim VR: no verified address for the per-frame update call, so the first draw of each frame
 		// runs the frame's work. The renderer stamps each shader property with the frame it was gathered in.
 		void TickFromDraw(RE::BSRenderPass* a_pass)
@@ -2608,19 +2618,23 @@ namespace Sway
 		{
 			static void thunk(RE::BSShader* a_this, RE::BSRenderPass* a_pass, std::uint32_t a_flags)
 			{
-				if (REL::Module::IsVR()) {
-					TickFromDraw(a_pass);
-				}
 				Lean lean;
-				if (g_timing) {
-					const auto t0 = __rdtsc();
-					BeforeDraw(a_pass, lean);
-					g_hookTsc += __rdtsc() - t0;
-				} else {
-					BeforeDraw(a_pass, lean);
-				}
-				if (g_countFrames.load(std::memory_order_relaxed) > 0) {
-					CountDraw(N, a_pass);
+				try {
+					if (REL::Module::IsVR()) {
+						TickFromDraw(a_pass);
+					}
+					if (g_timing) {
+						const auto t0 = __rdtsc();
+						BeforeDraw(a_pass, lean);
+						g_hookTsc += __rdtsc() - t0;
+					} else {
+						BeforeDraw(a_pass, lean);
+					}
+					if (g_countFrames.load(std::memory_order_relaxed) > 0) {
+						CountDraw(N, a_pass);
+					}
+				} catch (...) {
+					Contained("a draw");
 				}
 				func(a_this, a_pass, a_flags);
 				if (lean.geom) {  // the shader has read the transforms; put them back
@@ -2637,7 +2651,11 @@ namespace Sway
 			static void thunk(RE::BSShader* a_this, RE::BSRenderPass* a_pass, std::uint32_t a_flags)
 			{
 				func(a_this, a_pass, a_flags);
-				AfterDraw(a_pass);
+				try {
+					AfterDraw(a_pass);
+				} catch (...) {
+					Contained("a draw");
+				}
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
