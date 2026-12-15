@@ -622,9 +622,11 @@ namespace Sway
 			g_gpuTried = true;
 			g_gpuFailed = true;
 
-			auto* rdata = RE::BSGraphics::Renderer::GetRendererDataSingleton();
-			g_device = reinterpret_cast<ID3D11Device*>(RE::BSGraphics::Renderer::GetDevice());
-			g_ctx = rdata ? reinterpret_cast<ID3D11DeviceContext*>(rdata->context) : nullptr;
+			// Through the renderer's runtime data, which CommonLib lays out per runtime (SE/AE/VR), as
+			// Community Shaders does.
+			auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+			g_device = renderer ? reinterpret_cast<ID3D11Device*>(renderer->GetRuntimeData().forwarder) : nullptr;
+			g_ctx = renderer ? reinterpret_cast<ID3D11DeviceContext*>(renderer->GetRuntimeData().context) : nullptr;
 			if (!g_device || !g_ctx) {
 				spdlog::error("no D3D11 device/context; sway is off");
 				return false;
@@ -2589,30 +2591,6 @@ namespace Sway
 			}
 		}
 
-		// Skyrim VR: no verified address for the per-frame update call, so the first draw of each frame
-		// runs the frame's work. The renderer stamps each shader property with the frame it was gathered in.
-		void TickFromDraw(RE::BSRenderPass* a_pass)
-		{
-			if (GetCurrentThreadId() != g_mainThread) {
-				return;  // the loading screen draws on its own thread
-			}
-			static std::uint32_t last = 0;
-			auto*                prop = a_pass ? a_pass->shaderProperty : nullptr;
-			if (!prop) {
-				return;
-			}
-			const auto n = prop->lastAccumulatedFrameCount;
-			if (n == last || (n < last && last - n < 600)) {  // this frame, or a property gathered a frame ago
-				return;
-			}
-			last = n;
-			using clock = std::chrono::steady_clock;
-			static auto prev = clock::now();
-			const auto  now = clock::now();
-			OnFrame(std::chrono::duration<float>(now - prev).count());
-			prev = now;
-		}
-
 		template <int N>
 		struct SetupGeometry
 		{
@@ -2620,9 +2598,6 @@ namespace Sway
 			{
 				Lean lean;
 				try {
-					if (REL::Module::IsVR()) {
-						TickFromDraw(a_pass);
-					}
 					if (g_timing) {
 						const auto t0 = __rdtsc();
 						BeforeDraw(a_pass, lean);
@@ -2778,7 +2753,8 @@ namespace Sway
 	{
 		const auto start = Ticks();
 		g_mainThread = GetCurrentThreadId();
-		g_timing = g_frame - g_statsAsked.load(std::memory_order_relaxed) < 120;  // the menu is open
+		// the menu is open, or the numbers go to the log (VR has no SKSE Menu Framework)
+		g_timing = g_frame - g_statsAsked.load(std::memory_order_relaxed) < 120 || Settings::Get().logPerformance;
 		UndoSwap();
 		++g_frame;
 		g_newThisFrame = 0;
@@ -2841,6 +2817,24 @@ namespace Sway
 		// Statistics walk every cached mesh: only while the menu shows them.
 		if (g_timing && g_frame % 30 == 0) {
 			RefreshStats();
+		}
+		if (cfg.logPerformance) {
+			// every 600 frames: the menu's cost numbers plus the real frame rate (from the clock, not the game's dt)
+			static std::int64_t logStart = 0;
+			if (g_frame % 600 == 0) {
+				const auto  now = Ticks();
+				const auto& st = g_stats;
+				if (logStart) {
+					spdlog::info("performance: plugin {:.3f} ms per frame (worst {:.3f}), {:.1f} fps; {} trees bent, {} dispatches ({} skipped), "
+								 "{} shapes leaned, {} catch-ups{}",
+						st.cpuAvgMs, st.cpuMaxMs, 600.0 * 1000.0 / std::max(TicksToMs(now - logStart), 1.0), st.bentTrees, st.dispatches, st.skipped,
+						st.leanedShapes, st.catchUps, idle ? std::format(", idle: {}", idle) : "");
+				}
+				logStart = now;
+			}
+			if (g_frame % 3600 == 1800 && !paused) {
+				RequestDrawCount(300);  // its report goes to the log too
+			}
 		}
 
 		// Small, bounded cleanups every frame instead of one big sweep every second (that was a

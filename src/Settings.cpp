@@ -78,6 +78,7 @@ namespace Settings
 			f("General", "bYieldToWindswept", v.yieldToWindswept);
 			f("General", "iMaxNewShapesPerFrame", v.maxNewShapesPerFrame);
 			f("General", "iLogCandidates", v.logCandidates);
+			f("General", "bLogPerformance", v.logPerformance);
 
 			f("Wind", "fAmplitude", v.amplitude);
 			f("Wind", "fBaseSpeed", v.baseSpeed);

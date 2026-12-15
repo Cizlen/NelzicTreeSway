@@ -10,6 +10,7 @@ namespace Settings
 		bool yieldToWindswept = true;      // stay off if the CS version of Windswept is loaded
 		int  maxNewShapesPerFrame = 4;     // how many unseen LOD shapes are picked up per frame
 		int  logCandidates = 25;           // describe this many LOD shapes in the log
+		bool logPerformance = false;       // write the plugin's cost to the log every ~10 s (for VR, which has no SKSE Menu Framework)
 
 		// [Wind] - defaults are Windswept's
 		float amplitude = 80.0f;

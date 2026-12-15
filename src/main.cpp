@@ -47,10 +47,17 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	void InstallMainUpdate()
+	bool InstallMainUpdate()
 	{
-		REL::Relocation<std::uintptr_t> target{ RELOCATION_ID(35565, 36564), REL::Relocate(std::ptrdiff_t{ 0x748 }, std::ptrdiff_t{ 0xC26 }) };
+		// VR: 0x7EE, as Open Animation Replacer and others use (0x748 sits inside another call there).
+		REL::Relocation<std::uintptr_t> target{ RELOCATION_ID(35565, 36564),
+			REL::Relocate(std::ptrdiff_t{ 0x748 }, std::ptrdiff_t{ 0xC26 }, std::ptrdiff_t{ 0x7EE }) };
+		if (*reinterpret_cast<const std::uint8_t*>(target.address()) != 0xE8) {
+			spdlog::critical("Main::Update hook site is not a call; this game version is unsupported, plugin stays off");
+			return false;
+		}
 		MainUpdate::func = SKSE::GetTrampoline().write_call<5>(target.address(), MainUpdate::thunk);
+		return true;
 	}
 
 	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
@@ -72,10 +79,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	spdlog::info("Nelzic Tree Sway {} on Skyrim {}", SKSE::PluginDeclaration::GetSingleton()->GetVersion().string(), ver.string());
 
 	Settings::Load();
-	if (REL::Module::IsVR()) {
-		spdlog::info("Skyrim VR: the per-frame work runs from the first draw of each frame");
-	} else {
-		InstallMainUpdate();
+	if (!InstallMainUpdate()) {
+		return true;
 	}
 	Sway::Install();
 
