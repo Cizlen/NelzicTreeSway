@@ -124,11 +124,5 @@ namespace Analyze
 	// rocks (91% fail).
 	bool StandsLikeTree(const ZBox* a_boxes, std::size_t a_count);
 
-	// The near-tree bend curve (0 below a_stiffness of the height, then rising to 1 at the top with
-	// a_exponent) as the straight line a*u + b over the height u (0 foot .. 1 top), fitted closest
-	// where the crown is. A transform can only move vertices along a line, and motion vectors come
-	// from transforms.
-	void BendLine(float a_stiffness, float a_exponent, float& a_a, float& a_b);
-
 	float HalfToFloat(std::uint16_t a_h);
 }

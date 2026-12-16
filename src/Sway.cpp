@@ -339,13 +339,14 @@ namespace Sway
 		{
 			// real vertical extent in tree model space, gathered from all its measured shapes
 			float                                 zmin = 0.0f, zmax = 0.0f;
+			float                                 easedMin = 0.0f, easedMax = 0.0f;  // what the sway uses: follows the two above
 			bool                                  any = false;
 			std::uint64_t                         firstFrame = 0, seen = 0;
 			std::array<const RE::BSGeometry*, 16> folded{};  // shapes whose measured box is in the extent
 			std::uint32_t                         foldedCount = 0;
 			bool                                  hasSkinned = false;  // skinned shapes can't lean; then none of it does
 			const RE::NiAVObject*                 owner = nullptr;     // its 3D: a new one starts the state over
-			bool                                  settled = false;     // all its shapes measured: foot and height are final
+			bool                                  settled = false;     // every shape drawn so far is measured: it may sway
 			std::uint64_t                         settleSince = 0;
 			std::uint64_t                         unmeasuredSeen = 0;  // last frame a drawn shape of it wasn't measured yet
 			bool                                  groundKnown = false;
@@ -385,7 +386,6 @@ namespace Sway
 			Mat34 invDir;  // world direction -> shape local
 			float base[3]{};
 			float rnd = 0.0f, zmin = 0.0f, height = 1.0f, ampTop = 0.0f, rootScale = 1.0f;
-			float motion[2]{};  // world xy: how far the bend's top moved since the last frame
 		};
 
 		// A tree in the bend pool. Its weight fades from 0 to 1 when it joins and back when it leaves:
@@ -477,7 +477,6 @@ namespace Sway
 		std::uint32_t     g_leaned = 0, g_lastLeaned = 0;
 		int               g_catchUps = 0, g_lastCatchUps = 0;  // copies refreshed right before their draw
 		float             g_dt = 0.0f;                          // seconds since the last frame (clamped)
-		float             g_bendA = 1.0f, g_bendB = 0.0f;       // the bend curve as a line over the height (Analyze::BendLine)
 
 		// CPU cost of the plugin on the main thread, measured only while the menu is open
 		std::atomic<std::uint64_t> g_statsAsked{ 0 };
@@ -1572,25 +1571,6 @@ namespace Sway
 			io.translate = a_pivot + R * (io.translate - a_pivot);
 		}
 
-		// Motion vectors come from the world vs the previous world transform, so they can't see a bend
-		// written into the vertices: TAA and upscalers (DLSS, FSR) then smear the moving crown. Shear the
-		// previous transform by how far the bend moved since the last frame, growing with the height
-		// along the best line through the bend curve, so the game computes roughly the right motion.
-		void BendPrevious(RE::NiTransform& io, const Instance& a_inst)
-		{
-			const float  k = g_bendA / std::max(a_inst.height, 1.0f);  // per tree-space unit of height
-			const float  s = io.scale > 1e-6f ? io.scale : 1.0f;
-			const auto&  z = a_inst.tree.m[2];                         // shape local -> tree-space height
-			const float  c = k * (z[3] - a_inst.zmin) + g_bendB;
-			for (int i = 0; i < 2; ++i) {
-				for (int j = 0; j < 3; ++j) {
-					io.rotate.entry[i][j] -= a_inst.motion[i] * k * z[j] / s;
-				}
-			}
-			io.translate.x -= a_inst.motion[0] * c;
-			io.translate.y -= a_inst.motion[1] * c;
-		}
-
 		bool EnsureRest(Mesh& m)
 		{
 			if (m.restSRV) {
@@ -1719,7 +1699,7 @@ namespace Sway
 
 		// Fold a shape's measured box into its tree's extent (tree model space), once per shape. The
 		// extent is used from the next frame on, so all shapes of a tree agree within a frame.
-		void FoldExtent(TreeState& ts, const Mesh& m, const RE::BSGeometry* a_geom, const RE::NiTransform& a_shapeToWorld, RE::NiAVObject* a_owner, bool a_extent = true)
+		void FoldExtent(TreeState& ts, const Mesh& m, const RE::BSGeometry* a_geom, const RE::NiTransform& a_shapeToWorld, RE::NiAVObject* a_owner)
 		{
 			if (m.measure != Mesh::Measure::kDone) {
 				return;
@@ -1738,7 +1718,7 @@ namespace Sway
 				const float upLen = std::sqrt(toTree.m[0][2] * toTree.m[0][2] + toTree.m[1][2] * toTree.m[1][2] + toTree.m[2][2] * toTree.m[2][2]);
 				ts.tilted |= !(toTree.m[2][2] > 0.9f * upLen);  // its slices wouldn't be level in the tree
 				for (const auto& b : m.slices) {
-					if (ts.boxes.size() >= 1024) {
+					if (ts.judged || ts.boxes.size() >= 1024) {
 						break;
 					}
 					Analyze::ZBox tb{ FLT_MAX, -FLT_MAX, FLT_MAX, -FLT_MAX, FLT_MAX, -FLT_MAX };
@@ -1749,9 +1729,6 @@ namespace Sway
 					}
 					ts.boxes.push_back(tb);
 				}
-			}
-			if (!a_extent) {
-				return;
 			}
 			for (int c = 0; c < 8; ++c) {
 				const float x = (c & 1) ? m.lmax[0] : m.lmin[0];
@@ -1775,9 +1752,11 @@ namespace Sway
 		void FoldDrawn(TreeState& ts, Mesh& m, const RE::BSGeometry* a_geom, const RE::NiTransform& a_shapeToWorld, RE::NiAVObject* a_owner)
 		{
 			if (ts.settled) {
-				if (!ts.judged) {  // still waiting to see all its shapes: their slices only, the extent stays
+				// A shape first drawn later (the trunk was off screen) still counts: without it the crown's
+				// bottom passes for the foot, and the real base swings around it.
+				if (ts.foldedCount < std::min<std::size_t>(ts.shapes, ts.folded.size())) {
 					PollMeasure(m);
-					FoldExtent(ts, m, a_geom, a_shapeToWorld, a_owner, false);
+					FoldExtent(ts, m, a_geom, a_shapeToWorld, a_owner);
 				}
 				return;
 			}
@@ -1812,7 +1791,7 @@ namespace Sway
 		}
 
 		// Settled once it has been drawn for two frames with every drawn shape measured (or after half a
-		// second): from then on its foot and height never change, so it never jumps while swaying.
+		// second). Shapes first drawn later still extend it; its foot and height then ease over, so it never jumps.
 		void Settle(TreeState& ts, RE::NiAVObject* a_owner)
 		{
 			const bool quiet = g_frame - ts.settleSince >= 2 && ts.unmeasuredSeen + 1 < g_frame;
@@ -1941,7 +1920,14 @@ namespace Sway
 			}
 			// Once measured, the tree's real foot and height replace its form bounds.
 			if (ts.any && ts.zmax - ts.zmin >= 1.0f) {
-				const float mHeight = ts.zmax - ts.zmin;
+				const float ease = ts.fade > 0.0f ? 1.0f - std::exp(-g_dt / kFadeSeconds) : 1.0f;  // not swaying yet: at once
+				if (ts.easedMax <= ts.easedMin) {  // first measurement: ease from the form bounds used until now
+					ts.easedMin = t.zmin;
+					ts.easedMax = t.zmin + t.height;
+				}
+				ts.easedMin = std::lerp(ts.easedMin, ts.zmin, ease);
+				ts.easedMax = std::lerp(ts.easedMax, ts.zmax, ease);
+				const float mHeight = ts.easedMax - ts.easedMin;
 				if (auto* base = t.ref->GetBaseObject(); base && g_loggedBounds.size() < 64 && ts.settled) {
 					const bool off = std::abs(mHeight - t.height) > std::max(0.25f * mHeight, 50.0f) || std::abs(ts.zmin - t.zmin) > 0.25f * mHeight;
 					if (off && g_loggedBounds.insert(base->GetFormID()).second) {
@@ -1951,11 +1937,11 @@ namespace Sway
 					}
 				}
 				// Stand it on the terrain when the terrain cuts through its lower half (roots, sunk trunks).
-				float foot = ts.zmin;
-				if (ts.groundKnown && ts.groundZ > ts.zmin && ts.groundZ < ts.zmin + 0.5f * mHeight) {
+				float foot = ts.easedMin;
+				if (ts.groundKnown && ts.groundZ > foot && ts.groundZ < foot + 0.5f * mHeight) {
 					foot = ts.groundZ;
 				}
-				FinishTreeFrame(t, foot, ts.zmax - foot);
+				FinishTreeFrame(t, foot, ts.easedMax - foot);
 				// Judged once every shape was seen; never all of them in 10 s: it stays a tree.
 				const bool complete = ts.shapes > 0 && ts.foldedCount >= ts.shapes;
 				if (ts.settled && !ts.judged && (complete || g_frame - ts.settleSince > 600)) {
@@ -2106,15 +2092,6 @@ namespace Sway
 						inst->height = t.height;
 						inst->ampTop = t.ampTop * ts.slotWeight * ts.fade;  // fades with the pool weight
 						inst->rootScale = t.rootScale;
-						// The bend's top, this frame and last (the CPU copy of the near shader's wind).
-						const auto& cur = Wind::Get();
-						const auto& prev = Wind::GetPrevious();
-						float       cx, cy, px, py;
-						Wind::Offset(t.base[0], t.base[1], cur.phase + t.rnd * cfg.treeSpread, cur, inst->ampTop, cx, cy);
-						Wind::Offset(t.base[0], t.base[1], prev.phase + t.rnd * cfg.treeSpread, prev, inst->ampTop, px, py);
-						const float gc = Wind::Gust(t.base[0], t.base[1], cur, t.rnd), gp = Wind::Gust(t.base[0], t.base[1], prev, t.rnd);
-						inst->motion[0] = cx * gc - px * gp;
-						inst->motion[1] = cy * gc - py * gp;
 						inst->lastSeen = g_frame;
 					}
 				}
@@ -2129,25 +2106,19 @@ namespace Sway
 			if (!ts.ok) {
 				return;
 			}
-			bool bent = false;
 			if (a_inst) {
 				// Refreshed by last frame's pass, or (just came into view, or brand new) right now.
 				const bool current = a_inst->dispatchedFrame && g_frame - a_inst->dispatchedFrame <= 2;
 				if (current || CatchUpNear(*a_inst)) {
 					Swap(a_rd, a_inst->origVB.Get(), a_inst->swayVB.Get());
-					bent = true;
 				}
 			}
 
 			// The lean is weighted by what the bend doesn't cover, so it applies on top of a bent copy too.
-			const bool lean = !m.skinned && !ts.hasSkinned && (ts.leanCur || ts.leanPrev);
-			const bool motion = bent && !m.skinned && (a_inst->motion[0] != 0.0f || a_inst->motion[1] != 0.0f);
-			if (lean || motion) {
+			if (!m.skinned && !ts.hasSkinned && (ts.leanCur || ts.leanPrev)) {
 				a_lean.geom = a_geom;
 				a_lean.world = a_geom->world;
 				a_lean.prev = a_geom->previousWorld;
-			}
-			if (lean) {
 				if (ts.leanCur) {
 					RotateAbout(a_geom->world, ts.rCur, ts.pivot);
 				}
@@ -2155,9 +2126,6 @@ namespace Sway
 					RotateAbout(a_geom->previousWorld, ts.rPrev, ts.pivot);
 				}
 				++g_leaned;
-			}
-			if (motion) {
-				BendPrevious(a_geom->previousWorld, *a_inst);
 			}
 		}
 
@@ -2766,7 +2734,6 @@ namespace Sway
 		g_dt = std::clamp(a_dt, 0.0f, 0.1f);
 
 		const auto& cfg = Settings::Get();
-		Analyze::BendLine(cfg.trunkStiffness, cfg.nearBendExponent, g_bendA, g_bendB);
 		auto*       ui = RE::UI::GetSingleton();
 		const bool  paused = ui && ui->GameIsPaused();
 		Wind::Update(a_dt, paused);

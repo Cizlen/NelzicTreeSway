@@ -42,6 +42,9 @@ SKSE/Plugins/NelzicTreeSway.ini
 Don't use it together with Windswept or Community Shaders' Tree Wind, or trees sway twice. If the
 CS version of Windswept (`K747_LodWind.dll`) is loaded, this plugin stays off (`bYieldToWindswept`).
 
+Known issue: with Community Shaders Expanded (CSX) in Skyrim VR, some nearby trees can show a dark
+second copy of themselves. The cause isn't known, so that combination isn't supported.
+
 ## Settings
 
 Every setting is in `NelzicTreeSway.ini`, with a comment for each. With SKSE Menu Framework

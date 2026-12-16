@@ -503,14 +503,6 @@ int main()
 		auto ps = Analyze::Slices(pile.data(), pile.size() / 3);
 		assert(!Analyze::StandsLikeTree(ps.data(), ps.size()));
 	}
-	{  // bend line: exact for a straight lean, and close at the top for the default curve
-		float a = 0, b = 0;
-		Analyze::BendLine(0.0f, 1.0f, a, b);
-		assert(std::fabs(a - 1.0f) < 1e-4f && std::fabs(b) < 1e-4f);
-		Analyze::BendLine(0.3f, 2.0f, a, b);
-		std::printf("bend line (stiffness 0.3, exponent 2): %.3f u %+.3f, top %.3f\n", a, b, a + b);
-		assert(a > 0.9f && a + b > 0.75f && a + b < 1.1f && b < 0.0f);
-	}
 	std::puts("all ok");
 	return 0;
 }

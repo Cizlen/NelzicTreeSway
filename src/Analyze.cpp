@@ -1122,23 +1122,4 @@ namespace Analyze
 		return narrowest < 0.55f * width(all) && narrowest < 0.5f * h;
 	}
 
-	void BendLine(float a_stiffness, float a_exponent, float& a_a, float& a_b)
-	{
-		const float stiff = std::clamp(a_stiffness, 0.0f, 0.99f);
-		const float e = std::max(a_exponent, 0.05f);
-		// weighted least squares, weight u: the crown, where the leaves are, counts most
-		double sw = 0, su = 0, sg = 0, suu = 0, sug = 0;
-		for (int i = 0; i < 32; ++i) {
-			const double u = (i + 0.5) / 32.0;
-			const double g = std::pow(std::clamp((u - stiff) / (1.0 - stiff), 0.0, 1.0), e);
-			sw += u;
-			su += u * u;
-			sg += u * g;
-			suu += u * u * u;
-			sug += u * u * g;
-		}
-		const double a = (sw * sug - su * sg) / (sw * suu - su * su);
-		a_a = static_cast<float>(a);
-		a_b = static_cast<float>((sg - a * su) / sw);
-	}
 }
